@@ -70,6 +70,12 @@
   .spool input, .spool select { margin-top:6px; padding:9px 12px; font-size:15px; }
   .spool small { display:block; color:var(--muted); font-size:.75em; margin-top:6px; text-align:start; }
   .spool select { text-align:center; border-color:var(--gold); color:var(--gold); }
+  .printer summary { cursor:pointer; list-style:none; display:flex; align-items:center; gap:8px; font-weight:700; }
+  .printer summary::-webkit-details-marker { display:none; }
+  .printer summary .off { color:var(--muted); font-weight:400; font-size:.85em; }
+  .printer summary .chev { margin-inline-start:auto; transition:transform .2s; }
+  .printer[open] summary .chev { transform:rotate(180deg); }
+  .spool.empty { opacity:.6; border-style:dashed; }
   .toast { position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom) + 28px); transform:translateX(-50%); background:#000c; color:#fff; padding:12px 18px;
            border-radius:14px; max-width:90%; font-size:.92em; z-index:70; text-align:center; }
   #modal .back { position:fixed; inset:0; background:#000b; display:flex; align-items:center; justify-content:center; z-index:60; padding:20px; }
@@ -334,6 +340,7 @@ async function home(tab) {
     homeTop(tab);
     if (pc != null) h(`<div class="label ${pc ? "ok" : "bad"}">${pc ? "🖥️ המחשב מחובר" : "🖥️ המחשב לא מחובר — מודלים וחיתוך יחכו לו"}</div>`);
     pill("➕ פרויקט חדש", "gold", () => go(newProject));
+    if (admin) pill("🧪 לבדוק את הסוכן המקומי", "cyan", () => go(localTest));
     const list = tab === "pending" ? rows.filter(p => p.status === "pending_review") : rows;
     if (!list.length) label(tab === "pending" ? "אין פרויקטים שמחכים לאישור ✓" : "עוד אין פרויקטים. לחצי על 'פרויקט חדש' 🙂");
     for (const p of list) {
@@ -392,6 +399,46 @@ function homeTop(tab) {
   choices([["pending", "📬 לאישור"], ["all", "כל הפרויקטים"], ["spools", "🧵 פילמנטים"]], tab, t => { store.set("tab", t); go(home, t); }, "tabs");
 }
 
+// ---------- admin: chat with our own trained model on the server (no Gemini, nothing saved to projects) ----------
+async function localTest() {
+  return () => {
+    bar("🧪 בדיקת הסוכן המקומי", { back: true });
+    label("כאן עונה רק הסוכן המקומי מהשרת, בלי Gemini. שום דבר לא נשמר בפרויקטים.");
+    const desc = h(`<textarea placeholder="מה רוצים להדפיס? (למשל: מתלה מפתחות לקיר)"></textarea>`);
+    const box = h(`<div class="chat"></div>`), chat = [];
+    const turn = async (message, fill = false) => {
+      if (box.classList.contains("sending")) return;
+      box.classList.add("sending");
+      box.querySelectorAll(".choices, .pill").forEach(x => x.remove());
+      if (message) { chat.push({ role: "user", text: message }); bubble(box, "me", message); }
+      const t = h(`<div class="bubble bot typing">חושב <i></i><i></i><i></i></div>`, box);
+      try {
+        const id = await rpc("slicer_local_test", { p_desc: desc.value.trim(), p_chat: chat, p_fill: fill });
+        let j, t0 = Date.now();
+        while (Date.now() - t0 < 180_000 && !["done", "error"].includes(j?.status)) {
+          await new Promise(r => setTimeout(r, 2000));
+          [j] = await db.get(`slicer_jobs?id=eq.${id}&select=status,output,error`);
+        }
+        t.remove();
+        if (j?.status !== "done") { bubble(box, "bot", "⚠️ " + (j?.error || "הסוכן המקומי לא ענה בזמן — אולי השרת עמוס באימון. אפשר לנסות שוב.")); return; }
+        const a = JSON.parse(j.output.text);
+        chat.push({ role: "bot", text: a.reply });
+        bubble(box, "bot", `${a.reply}\n⏱️ ${j.output.secs} שנ׳`);
+        if (a.done) { card("✅ הסוכן סגר את השיחה — מה הוא רשם", "cyan", (a.answers || []).map(x => `${x.q}: ${x.a}`).join("\n") || "—", box); return; }
+        if (a.chips?.length) box.appendChild(choices(a.chips.map(c => [c, c]), "", v => turn(v)));
+        pill("✨ תשלים לבד ותמשיך", "cyan", () => turn("תשלים את השאר לבד ותמשיך", true), box);
+      } catch (e) { t.remove(); toast(e.message || "שגיאה"); }
+      finally { box.classList.remove("sending"); }
+    };
+    pill("▶️ להתחיל שיחה", "gold", () => desc.value.trim() ? (chat.length = 0, box.innerHTML = "", turn("")) : toast("כתוב קודם מה רוצים להדפיס"));
+    const row = h(`<div class="chat-input"><input placeholder="תשובה לסוכן…" enterkeyhint="send"><button class="icon-btn" aria-label="שליחה" style="transform:scaleX(-1)">➤</button></div>`);
+    const [text, send] = row.children;
+    const fromText = () => { const m = text.value.trim(); if (m && chat.length) { text.value = ""; turn(m); } };
+    send.onclick = fromText;
+    text.onkeydown = e => { if (e.key === "Enter") fromText(); };
+  };
+}
+
 // ---------- new project: a 3D file, or an idea with an optional photo ----------
 async function newProject() {
   return () => {
@@ -443,9 +490,10 @@ function statsForDb(s) {
 
 // ---------- one project: steps, 3D view, questions, recommendation, approval ----------
 async function project(id) {
-  const [[p], [wait], jobs] = await Promise.all([db.get(`slicer_projects?id=eq.${id}&select=*`), db.get(`slicer_ai_queue?project_id=eq.${id}&select=*`),
+  const [[p], [queued], jobs] = await Promise.all([db.get(`slicer_projects?id=eq.${id}&select=*`), db.get(`slicer_ai_queue?project_id=eq.${id}&select=*`),
     db.get(`slicer_jobs?project_id=eq.${id}&select=*&order=created_at.desc&limit=1`)]);
   if (!p) throw new Error("הפרויקט לא נמצא");
+  const wait = queued?.action === "critique" ? null : queued;   // the automatic model check is optional: it never holds her up
   const job = jobs[0] || null, pc = job && job.status === "queued" ? await pcOnline() : null;
   let tris = null;
   if (p.file_path) {
@@ -731,14 +779,14 @@ function chatBlock(p, editable, wait) {
   if (wait?.step && wait.failed) say("bot", "⚠️ לא הצלחתי לענות אחרי כמה ניסיונות 🙏");
   const send = (o) => chatSend(p, box, o);
   // Claude in the chat: woken by her button (a run on Meir's subscription); while he's here his replies come in by themselves
-  const cl = p.claude?.state, clOn = (cl === "waking" || cl === "here") && Date.now() - Date.parse(p.claude.at) < 30 * 60_000;
+  const cl = p.claude?.state, clOn = (cl === "waking" || cl === "here" || cl === "thinking") && Date.now() - Date.parse(p.claude.at) < 30 * 60_000;
   if (clOn) {
     const my = screen, n = chat.length;
     const t = setInterval(async () => {
       if (my !== screen) return clearInterval(t);
       try { const [q] = await db.get(`slicer_projects?id=eq.${p.id}&select=chat,claude`); if ((q.chat || []).length !== n || q.claude?.state !== cl) { clearInterval(t); go(project, p.id); } } catch {}
     }, 8000);
-    if (cl === "waking") h(`<div class="bubble bot typing">Claude בדרך <i></i><i></i><i></i></div>`, box);
+    if (cl === "waking" || cl === "thinking") h(`<div class="bubble bot typing">${cl === "waking" ? "Claude בדרך" : "Claude כותב"} <i></i><i></i><i></i></div>`, box);
   } else if (editable && !done) pill(cl === "away" ? "✨ תעירי את Claude" : "✨ לדבר עם Claude", "gold", () => send({ action: "claude" }), box);
   if (editable && !queued && last?.role === "bot" && last.chips?.length && !done) box.appendChild(choices(last.chips.map(c => [c, c]), "", v => send({ message: v })));
   if (editable && !queued && last?.role === "bot" && !done) pill("✨ תשלים לבד ותמשיך", "cyan", () => send({ message: "תשלים את השאר לבד ותמשיך", finish: true }), box);
@@ -832,16 +880,21 @@ function popup(head, body, okText, onOk) {
 }
 
 // filament rules: a spool keeps ≥ 50 g after the print; a spool of the same material and colour on the same printer can be joined as backup
-function joinCandidates(printer, slot) {
-  const sp = spoolOf(printer, slot);
-  return sp ? spools.filter(x => x.printer_id === printer && x.slot !== slot && x.material === sp.material && String(x.color_hex).toLowerCase() === String(sp.color_hex).toLowerCase()) : [];
+// any = "the colour doesn't matter": on the U1 any spool of the same material is a backup (Auto-Refill with different colours)
+function joinCandidates(printer, slot, any = false) {
+  const sp = spoolOf(printer, slot), anyOk = any && printer === "u1";
+  return sp ? spools.filter(x => x.printer_id === printer && x.slot !== slot && x.material === sp.material && (anyOk || String(x.color_hex).toLowerCase() === String(sp.color_hex).toLowerCase())) : [];
 }
 function joinTip(printer, slot, other) {
   return printer === "mk4s" ? `יש גליל זהה (חומר וצבע) ב-T${other}. אפשר לחבר אותם עם Spool join של ה-MMU3 (בהגדרות המדפסת / PrusaSlicer) — כשגליל T${slot} נגמר, המדפסת ממשיכה מ-T${other}.`
     : `יש גליל זהה (חומר וצבע) ב-T${other}. אם המדפסת תומכת במעבר אוטומטי לגליל זהה כשהגליל נגמר — אפשר לחבר ביניהם.`;
 }
-function gramsCheck(s, grams) {
+function gramsCheck(s, grams, any = false) {
   const sp = spoolOf(s.printer, s.slot), bk = s.backup_slot ? spoolOf(s.printer, s.backup_slot) : null;
+  if (sp && any && s.printer === "u1") {   // the printer moves on by itself to every spool of the same material
+    const all = spools.filter(x => x.printer_id === "u1" && x.material === sp.material), have = all.reduce((t, x) => t + Number(x.grams_left), 0);
+    return { ok: grams + SPARE <= have, msg: `ב-${all.length} גלילי ${sp.material} במדפסת יש יחד ${Math.round(have)} גרם (הצבע לא משנה — היא עוברת ביניהם לבד), וההדפסה צריכה ~${Math.round(grams)} גרם + ${SPARE} גרם רזרבה` };
+  }
   const have = Number(sp?.grams_left ?? 0) + Number(bk?.grams_left ?? 0);
   return { ok: !!sp && grams + SPARE <= have,
     msg: `${sp ? `בגליל T${s.slot} נשארו ${Math.round(sp.grams_left)} גרם` : "אין גליל מוגדר"}${bk ? ` ועוד ${Math.round(bk.grams_left)} בגליל הגיבוי T${bk.slot}` : ""}, וההדפסה צריכה ~${Math.round(grams)} גרם + ${SPARE} גרם רזרבה` };
@@ -858,11 +911,20 @@ function settingsBlock(p) {
   add("חוזק", `${s.walls} קירות · ${s.infill_pct}% מילוי ${esc(s.infill_pattern)}`);
   add("תמיכות", esc(SUPPORTS[s.supports]) + (s.brim_mm ? ` · שוליים ${s.brim_mm} מ"מ` : ""));
   if (p.est_grams != null) {
-    const enough = gramsCheck(s, p.est_grams).ok;
-    add("חומר משוער", `~${p.est_grams} גרם <span class="${enough ? "ok" : "bad"}">(${sp ? `נשארו ${Math.round(sp.grams_left)}` : "אין גליל"}${s.backup_slot ? ` + גיבוי T${s.backup_slot}` : ""})</span>`);
+    const enough = gramsCheck(s, p.est_grams, p.any_color).ok;
+    add("חומר משוער", `~${p.est_grams} גרם <span class="${enough ? "ok" : "bad"}">(${sp ? `נשארו ${Math.round(sp.grams_left)}` : "אין גליל"}${s.backup_slot ? ` + גיבוי T${s.backup_slot}` : ""}${p.any_color && s.printer === "u1" ? " + שאר הגלילים מאותו חומר" : ""})</span>`);
   }
   const join = joinCandidates(s.printer, s.slot)[0];
-  if (join && !s.backup_slot) h(`<div class="sub">🔗 ${esc(joinTip(s.printer, s.slot, join.slot))}</div>`, c);
+  if (join && !s.backup_slot && !p.any_color) h(`<div class="sub">🔗 ${esc(joinTip(s.printer, s.slot, join.slot))}</div>`, c);
+  if (s.printer === "u1" && p.owner === me.user_id && (p.status === "draft" || p.status === "returned"))   // her choice: may the U1 finish in another colour when this spool runs out?
+    c.appendChild(choices([["0", "🎨 הצבע חשוב"], ["1", "🔄 לא משנה לי הצבע"]], p.any_color ? "1" : "0",
+      v => act(async () => { await setP(p.id, { any_color: v === "1" }); go(project, p.id); })));
+  if (p.plan?.parts?.length > 1) {   // several parts: all on one plate as it fits, or one part at a time
+    if (p.owner === me.user_id && (p.status === "draft" || p.status === "returned"))
+      c.appendChild(choices([["0", "🧩 הכול במשטח אחד"], ["1", "🪜 חלק-חלק בשלבים"]], p.split_parts ? "1" : "0",
+        v => act(async () => { await setP(p.id, { split_parts: v === "1" }); go(project, p.id); })));
+    else add("חלקים", p.split_parts ? `🪜 ${p.plan.parts.length} הדפסות, חלק-חלק` : `🧩 ${p.plan.parts.length} חלקים במשטח אחד`);
+  }
   if (s.why?.length) list(s.why, c);
   listCard("⚠️ סיכונים ונקודות לתשומת לב", "red", s.risks);
   listCard("💡 רעיונות לשיפור", "cyan", s.ideas);
@@ -929,7 +991,7 @@ function reviewBlock(p, s) {
     const text = notes.value.trim();
     if (status === "returned" && !text) return toast("כתוב מה לתקן");
     const sp = spoolOf(cur.printer, cur.slot), est = p.stats ? G.estimateGrams(p.stats, cur, sp ? sp.material : "PLA") : null;
-    if (status === "approved" && est != null && !gramsCheck(cur, est).ok) return toast(`${gramsCheck(cur, est).msg}. בחר גליל אחר או גליל גיבוי.`);
+    if (status === "approved" && est != null && !gramsCheck(cur, est, p.any_color).ok) return toast(`${gramsCheck(cur, est, p.any_color).msg}. בחר גליל אחר או גליל גיבוי.`);
     await setP(p.id, { status, settings: cur, admin_notes: text, reviewed_at: new Date().toISOString(), est_grams: est });
     if (lesson.checked && text) await db.add("slicer_lessons", { project_id: p.id, text });
     let sliced = status === "approved";
@@ -946,8 +1008,8 @@ function actionsBlock(p, editable, s, job) {
   const admin = me.role === "admin";
   if (editable && p.settings && p.file_path) {
     const high = (p.settings.risks || []).some(r => r.level === "high");
-    const g = p.est_grams != null ? gramsCheck(p.settings, p.est_grams) : { ok: true }, sp = spoolOf(p.settings.printer, p.settings.slot);
-    const join = !g.ok && sp && joinCandidates(p.settings.printer, p.settings.slot).find(x => Number(sp.grams_left) + Number(x.grams_left) >= p.est_grams + SPARE);
+    const g = p.est_grams != null ? gramsCheck(p.settings, p.est_grams, p.any_color) : { ok: true }, sp = spoolOf(p.settings.printer, p.settings.slot);
+    const join = !g.ok && sp && joinCandidates(p.settings.printer, p.settings.slot, p.any_color).find(x => Number(sp.grams_left) + Number(x.grams_left) >= p.est_grams + SPARE);
     if (!g.ok) card(join ? "🔗 צריך לחבר גליל גיבוי" : "🧵 אין מספיק חומר בגליל", join ? "gold" : "red",
       `${g.msg}.\n${join ? `יש גליל זהה ב-T${join.slot} — מאיר יחבר אותם באישור.` : "בקשי ממאיר להחליף גליל, או בקשי המלצה חדשה."}`);
     pill("📤 שליחה לאישור מנהל", "gold", () => act(async () => {
@@ -991,6 +1053,13 @@ function gcodeCard(p) {
     add(`חומר ${t}`, `${sp ? `<span class="dot" style="background:${esc(sp.color_hex)}"></span>` : ""}${Math.round(g)} גרם <span class="${ok ? "ok" : "bad"}">(${sp ? `נשארו ${Math.round(sp.grams_left)}` : "אין גליל"})</span>`);
   }
   if (m.slicer?.name) add("נחתך ב", esc(`${m.slicer.name} ${m.slicer.version || ""}`));
+  if (m.parts?.length > 1) {   // printed in stages: a file per part, one after the other
+    m.parts.forEach((x, i) => pill(`📥 שלב ${i + 1} מתוך ${m.parts.length} · ${Math.round(x.grams)} גרם${x.time_min != null ? " · " + hhmm(x.time_min) : ""}`, "green", () => act(async () => {
+      await saveFile(x.gcode_path, x.gcode_name);
+      toast("ההורדה התחילה ✓ " + x.gcode_name);
+    }), c));
+    return;
+  }
   pill("📥 הורדה לטלפון", "green", () => act(async () => {
     const name = p.gcode_name || p.gcode_path.split("/").pop();
     await saveFile(p.gcode_path, name);
@@ -1030,19 +1099,31 @@ function spoolSvg(color, slot) {
     <circle cx="50" cy="50" r="17" fill="#1d2753" stroke="#9aa3c7" stroke-width="2"/><text x="50" y="56" text-anchor="middle" font-size="16" fill="#f2c45c" font-weight="700">T${slot}</text></svg>`;
 }
 function drawSpools() {
-  label("כמה גלילים יש בכל מדפסת, ומה בכל אחד. החומר יורד אוטומטית מכל הדפסה שמסומנת 'הודפס'.");
-  for (const pr of printers) {
-    const box = h(`<div class="card" style="--accent:var(--cyan)"></div>`);
+  label("לחצי על מדפסת כדי לפתוח אותה. ⭐ = מועדפת, מופיעה ראשונה. החומר יורד אוטומטית מכל הדפסה שמסומנת 'הודפס'.");
+  const fav = store.get("fav_printer");
+  for (const pr of [...printers].sort((a, b) => (b.id === fav) - (a.id === fav))) {
+    const det = h(`<details class="card printer" style="--accent:var(--cyan)"><summary>${pr.id === fav ? "⭐ " : ""}🖨️ ${esc(pr.name)}${pr.enabled === false ? ` <span class="off">· לא שמישה</span>` : ""}<span class="chev">▾</span></summary></details>`);
+    const box = h(`<div></div>`, det);
     const mine = spools.filter(s => s.printer_id === pr.id);
-    const st = { mmu: pr.mmu, count: Math.max(1, mine.length), slots: [1, 2, 3, 4, 5].map(i => ({ material: "PLA", color_hex: "#ffffff", color_name: "", color_code: "", brand: "", product: "", grams_left: 1000, ...(mine.find(s => s.slot === i) || {}) })) };
+    const count = Math.max(1, pr.slots || 0, ...mine.map(s => s.slot));
+    const st = { mmu: pr.mmu, count, slots: [1, 2, 3, 4, 5].map(i => { const s = mine.find(x => x.slot === i);
+      return { material: "PLA", color_hex: "#ffffff", color_name: "", color_code: "", brand: "", product: "", grams_left: 1000, ...(s || {}), empty: !s && i <= count }; }) };
     drawPrinter(box, pr, st);
   }
 }
 function drawPrinter(box, pr, st) {
   const max = pr.id === "mk4s" ? (st.mmu ? 5 : 1) : 4;
   st.count = Math.min(st.count, max);
-  box.innerHTML = `<b>🖨️ ${esc(pr.name)}</b>`;
+  box.innerHTML = "";
   const inner = (html) => h(html, box);
+  const fav = store.get("fav_printer") === pr.id;
+  const top = inner(`<div class="choices"><button data-v="fav" class="${fav ? "sel" : ""}">${fav ? "⭐ מועדפת" : "☆ לסמן כמועדפת"}</button>
+    <button data-v="on" class="${pr.enabled !== false ? "sel" : ""}">✅ שמישה</button><button data-v="off" class="${pr.enabled === false ? "sel" : ""}">⛔ לא שמישה</button></div>`);
+  top.querySelectorAll("button").forEach(b => b.onclick = () => act(async () => {
+    if (b.dataset.v === "fav") { store.set("fav_printer", fav ? null : pr.id); toast(fav ? "בוטל" : "⭐ תופיע ראשונה"); }
+    else { pr.enabled = b.dataset.v === "on"; await db.set(`slicer_printers?id=eq.${pr.id}`, { enabled: pr.enabled }); toast(pr.enabled ? "שמישה — ה-AI יכול לבחור בה" : "לא שמישה — ה-AI לא ישתמש בה"); }
+    go(home, "spools");
+  }));
   if (pr.id === "mk4s") {
     const r = inner(`<div class="choices"><button data-v="1" class="${st.mmu ? "sel" : ""}">עם MMU3</button><button data-v="0" class="${st.mmu ? "" : "sel"}">בלי MMU3</button></div>`);
     r.querySelectorAll("button").forEach(b => b.onclick = () => { st.mmu = b.dataset.v === "1"; drawPrinter(box, pr, st); });
@@ -1052,6 +1133,11 @@ function drawPrinter(box, pr, st) {
   cnt.querySelectorAll("button").forEach(b => b.onclick = () => { st.count = Number(b.dataset.v); drawPrinter(box, pr, st); });
   const grid = inner(`<div class="spools"></div>`);
   st.slots.slice(0, st.count).forEach((s, i) => {
+    if (s.empty) {   // an empty slot: no spool loaded, the AI won't count on it
+      const cell = h(`<div class="spool empty">${spoolSvg("#0000", i + 1)}<small style="text-align:center">ריק</small></div>`, grid);
+      pill("+ גליל", "cyan", () => { s.empty = false; drawPrinter(box, pr, st); }, cell);
+      return;
+    }
     const cell = h(`<div class="spool">${spoolSvg(s.color_hex, i + 1)}
       <select aria-label="סוג חומר">${G.MATERIALS.map(m => `<option ${m === s.material ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
       <small>צבע</small><input type="color" value="${esc(s.color_hex)}">
@@ -1068,12 +1154,15 @@ function drawPrinter(box, pr, st) {
     brand.oninput = () => s.brand = brand.value.trim();
     product.oninput = () => s.product = product.value.trim();
     grams.oninput = () => s.grams_left = Math.max(0, Number(grams.value) || 0);
+    link("🗑️ הגליל נגמר — לרוקן", () => { s.empty = true; drawPrinter(box, pr, st); }, cell);
   });
   pill("💾 שמירה", "cyan", () => act(async () => {
-    const rows = st.slots.slice(0, st.count).map((s, i) => ({ printer_id: pr.id, slot: i + 1, material: s.material, color_hex: s.color_hex, color_name: s.color_name,
+    const rows = st.slots.slice(0, st.count).map((s, i) => ({ s, slot: i + 1 })).filter(x => !x.s.empty).map(({ s, slot }) => ({ printer_id: pr.id, slot, material: s.material, color_hex: s.color_hex, color_name: s.color_name,
       color_code: s.color_code, brand: s.brand, product: s.product, grams_left: s.grams_left, updated_at: new Date().toISOString() }));
-    await http("POST", "/rest/v1/slicer_spools?on_conflict=printer_id,slot", rows, await token(), { Prefer: "resolution=merge-duplicates,return=minimal" });
+    if (rows.length) await http("POST", "/rest/v1/slicer_spools?on_conflict=printer_id,slot", rows, await token(), { Prefer: "resolution=merge-duplicates,return=minimal" });
     await db.del(`slicer_spools?printer_id=eq.${pr.id}&slot=gt.${st.count}`);
+    const empty = st.slots.slice(0, st.count).map((s, i) => s.empty ? i + 1 : 0).filter(Boolean);
+    if (empty.length) await db.del(`slicer_spools?printer_id=eq.${pr.id}&slot=in.(${empty.join(",")})`);
     await db.set(`slicer_printers?id=eq.${pr.id}`, { mmu: st.mmu, slots: st.count });
     pr.mmu = st.mmu; pr.slots = st.count;
     spools = await db.get("slicer_spools?select=*&order=printer_id,slot");
