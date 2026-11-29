@@ -549,15 +549,16 @@ function drawProject(p, tris, wait, job, pc) {
     const sp = p.settings && spoolOf(p.settings.printer, p.settings.slot);
     let marking = false;
     const form = document.createElement("div");
-    mountViewer(box, pos, s, sp ? sp.color_hex : "#e8c26a", p.marks, tri => {
-      if (!marking) return;
+    mountViewer(box, pos, s, sp ? sp.color_hex : "#e8c26a", p.marks, ({ path, r }) => {   // she painted an area (marking mode)
       form.innerHTML = "";
-      const note = field("מה לשנות כאן? (למשל: לעבות, צבע אחר, לא צריך)", "text", "", form);
-      const o = tri * 9, at = [0, 1, 2].map(k => Math.round((tris[o + k] + tris[o + 3 + k] + tris[o + 6 + k]) / 3));   // mm, in the model's own frame (for the AI)
+      const note = field("מה לשנות באזור שצבעת? (למשל: לעבות, לקצר, לעגל)", "text", "", form);
+      const at = [0, 1, 2].map(k => Math.round(path.reduce((a, t) => a + (tris[t * 9 + k] + tris[t * 9 + 3 + k] + tris[t * 9 + 6 + k]) / 3, 0) / path.length));   // mm, in the model's own frame (for the AI)
       pill("📍 שמירת הסימון", "cyan", () => act(async () => {
-        await setP(p.id, { marks: [...p.marks, { tri, at, note: note.value.trim() }] });
+        await setP(p.id, { marks: [...p.marks, { tri: path[0], path, r, at, note: note.value.trim() }] });
         go(project, p.id);
       }), form);
+      link("ביטול הצביעה", () => go(project, p.id), form);
+      form.scrollIntoView({ behavior: "smooth", block: "center" });
       note.focus();
     });
     if (canTune) {
@@ -570,7 +571,9 @@ function drawProject(p, tris, wait, job, pc) {
         if (v === "x") return save([(rx + 1) % 4, ry]);
         if (v === "y") return save([rx, (ry + 1) % 4]);
         marking = !marking; b.classList.toggle("sel", marking); box.classList.toggle("marking", marking);
-        toast(marking ? "געי במודל במקום שאת רוצה לסמן" : "סימון כבוי");
+        view?.setMarking?.(marking);
+        box.querySelector(".hint").textContent = marking ? "🖌️ צבעי באצבע את האזור לשינוי · שתי אצבעות לזום · שוב על 📍 לסיבוב" : `גררי לסיבוב · צביטה לזום · אדום = זווית מעל ${G.OVERHANG_DEG}° שצריכה תמיכה`;
+        toast(marking ? "מצב צביעה: צבעי באצבע את האזור" : "חזרה לסיבוב");
       });
     }
     app.appendChild(form);
@@ -1220,7 +1223,7 @@ async function parseModel(buf, name) {
   let o = 0; for (const a of parts) { out.set(a, o); o += a.length; }
   return out;
 }
-async function mountViewer(box, pos, s, color, marks, onTap) {
+async function mountViewer(box, pos, s, color, marks, onPaint) {
   let THREE, OrbitControls;
   try { ({ THREE, OrbitControls } = await three()); } catch { box.querySelector(".hint").textContent = "לא הצלחתי לטעון את ההדמיה — בדקי אינטרנט"; return; }
   if (!box.isConnected) return;
@@ -1245,36 +1248,63 @@ async function mountViewer(box, pos, s, color, marks, onTap) {
   const R = Math.max(sx, sy, sz, 20), cells = Math.ceil(R * 1.6 / 10);
   const grid = new THREE.GridHelper(cells * 10, cells, 0x5fd4f4, 0x3a4578); grid.rotation.x = Math.PI / 2; scene.add(grid);
   const dotGeo = new THREE.SphereGeometry(R / 45, 12, 8), dotMat = new THREE.MeshBasicMaterial({ color: 0x5fd4f4 });
+  // marked areas are painted on the model in the mark colour: every triangle near the brush path
+  const nTri = c.length / 9, cen = new Float32Array(nTri * 3), mark = new THREE.Color("#5fd4f4"), brush = Math.round(R / 20 * 10) / 10;
+  for (let t = 0; t < nTri; t++) for (let k = 0; k < 3; k++) cen[t * 3 + k] = (c[t * 9 + k] + c[t * 9 + 3 + k] + c[t * 9 + 6 + k]) / 3;
+  const paintTri = t => { for (let v = 0; v < 3; v++) { col[t * 9 + v * 3] = mark.r; col[t * 9 + v * 3 + 1] = mark.g; col[t * 9 + v * 3 + 2] = mark.b; } };
+  const paintNear = (x, y, z, r, seen) => {
+    for (let t = 0; t < nTri; t++) {
+      const dx = cen[t * 3] - x, dy = cen[t * 3 + 1] - y, dz = cen[t * 3 + 2] - z;
+      if (dx * dx + dy * dy + dz * dz <= r * r && !seen?.has(t)) { seen?.add(t); paintTri(t); }
+    }
+  };
   for (const m of marks || []) {
     const o = m.tri * 9; if (o + 8 >= c.length) continue;
+    for (const t of (m.path || [m.tri]).filter(t => t < nTri)) paintNear(cen[t * 3], cen[t * 3 + 1], cen[t * 3 + 2], m.r || brush);
     const d = new THREE.Mesh(dotGeo, dotMat);
-    d.position.set((c[o] + c[o + 3] + c[o + 6]) / 3, (c[o + 1] + c[o + 4] + c[o + 7]) / 3, (c[o + 2] + c[o + 5] + c[o + 8]) / 3);
+    d.position.set(cen[m.tri * 3], cen[m.tri * 3 + 1], cen[m.tri * 3 + 2]);
     scene.add(d);
   }
+  geo.attributes.color.needsUpdate = true;
   cam.position.set(R * 1.2, -R * 1.7, sz / 2 + R * 1.1);
   const ctl = new OrbitControls(cam, renderer.domElement);
   ctl.target.set(0, 0, sz / 2); ctl.update();
   const render = () => renderer.render(scene, cam);
   ctl.addEventListener("change", render);              // draw only when something moves (battery)
-  // a short tap without dragging picks a triangle
-  let down = null;
-  renderer.domElement.addEventListener("pointerdown", e => down = { x: e.clientX, y: e.clientY, t: Date.now() });
-  renderer.domElement.addEventListener("pointerup", e => {
-    if (!down) return;
-    const tap = Math.hypot(e.clientX - down.x, e.clientY - down.y) < 8 && Date.now() - down.t < 450; down = null;
-    if (!tap) return;
+  // marking mode: one finger paints (rotation off), the painted area goes to onPaint when the finger lifts
+  let marking = false, stroke = null, busy = false;
+  const pick = e => {
     const r = renderer.domElement.getBoundingClientRect(), ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), cam);
-    const hit = ray.intersectObject(mesh)[0];
-    if (hit) onTap(hit.faceIndex);
+    return ray.intersectObject(mesh)[0];
+  };
+  const paint = e => {
+    const hit = pick(e); if (!hit) return;
+    stroke.hits.push(hit.faceIndex);
+    paintNear(hit.point.x, hit.point.y, hit.point.z, brush, stroke.seen);
+    geo.attributes.color.needsUpdate = true; render();
+  };
+  renderer.domElement.addEventListener("pointerdown", e => { if (marking && e.isPrimary) { stroke = { hits: [], seen: new Set() }; paint(e); } });
+  renderer.domElement.addEventListener("pointermove", e => {
+    if (!stroke || !e.isPrimary || busy) return;
+    busy = true; requestAnimationFrame(() => { busy = false; if (stroke) paint(e); });
   });
+  const end = () => {
+    if (!stroke) return;
+    const h = stroke.hits; stroke = null;
+    if (!h.length) return;
+    const path = Array.from({ length: Math.min(8, h.length) }, (_, i) => h[Math.floor(i * (h.length - 1) / Math.max(1, Math.min(8, h.length) - 1))]);
+    onPaint({ path: [...new Set(path)], r: brush });
+  };
+  renderer.domElement.addEventListener("pointerup", end);
+  renderer.domElement.addEventListener("pointercancel", end);
   const ro = new ResizeObserver(() => {
     const w = box.clientWidth, hh = box.clientHeight; if (!w || !hh) return;
     renderer.setSize(w, hh); cam.aspect = w / hh; cam.updateProjectionMatrix(); render();
   });
   ro.observe(box);
   render();
-  view = { dispose() { ro.disconnect(); ctl.dispose(); geo.dispose(); dotGeo.dispose(); renderer.dispose(); } };
+  view = { setMarking(v) { marking = v; ctl.enableRotate = !v; }, dispose() { ro.disconnect(); ctl.dispose(); geo.dispose(); dotGeo.dispose(); renderer.dispose(); } };
 }
 
 // ---------- "📲 הורדה לטלפון" (like the other family apps) ----------
