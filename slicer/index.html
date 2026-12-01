@@ -54,6 +54,7 @@
   .steps span.now { background:var(--gold); border-color:var(--gold); color:#1d2240; box-shadow:0 0 10px var(--gold); }
   .viewer { position:relative; height:min(60vh,380px); margin-top:10px; border-radius:22px; overflow:hidden; border:1.5px solid var(--line); background:radial-gradient(circle at 50% 40%, #26336a, #0e1430); }
   .viewer canvas { display:block; width:100%; height:100%; touch-action:none; }
+  .viewer .tag { position:absolute; transform:translate(-50%,-50%); min-width:26px; height:26px; padding:0 6px; border-radius:13px; background:var(--cyan); color:#0e1430; font-weight:800; display:grid; place-items:center; pointer-events:none; box-shadow:0 2px 8px #0008; }
   .viewer .hint { position:absolute; inset:auto 0 8px; text-align:center; color:var(--muted); font-size:.8em; pointer-events:none; }
   .viewer.marking { border-color:var(--cyan); box-shadow:0 0 14px -2px var(--cyan); }
   .rows { display:grid; grid-template-columns:auto 1fr; gap:6px 14px; margin-top:8px; font-size:.93em; }
@@ -549,6 +550,7 @@ function drawProject(p, tris, wait, job, pc) {
     const sp = p.settings && spoolOf(p.settings.printer, p.settings.slot);
     let marking = false;
     const form = document.createElement("div");
+    const parts = p.split_parts && p.plan?.parts?.length > 1 ? bodiesOf(tris) : null;   // numbered like the stage files
     mountViewer(box, pos, s, sp ? sp.color_hex : "#e8c26a", p.marks, ({ path, r }) => {   // she painted an area (marking mode)
       form.innerHTML = "";
       const note = field("מה לשנות באזור שצבעת? (למשל: לעבות, לקצר, לעגל)", "text", "", form);
@@ -560,7 +562,7 @@ function drawProject(p, tris, wait, job, pc) {
       link("ביטול הצביעה", () => go(project, p.id), form);
       form.scrollIntoView({ behavior: "smooth", block: "center" });
       note.focus();
-    });
+    }, parts?.length > 1 ? parts : null);
     if (canTune) {
       const save = (r) => act(async () => {
         await setP(p.id, { rotation: r, stats: statsForDb(G.analyze(G.rotate(tris, r[0], r[1]))) });
@@ -939,7 +941,7 @@ function settingsBlock(p) {
           await setP(p.id, { part_slots: next }); go(project, p.id);
         })));
       });
-      h(`<div class="sub">החלקים לפי הסדר במודל, משמאל לימין.</div>`, c);
+      h(`<div class="sub">המספרים של החלקים מופיעים על ההדמיה למעלה.</div>`, c);
     }
   }
   if (s.why?.length) list(s.why, c);
@@ -1237,7 +1239,19 @@ async function parseModel(buf, name) {
   let o = 0; for (const a of parts) { out.set(a, o); o += a.length; }
   return out;
 }
-async function mountViewer(box, pos, s, color, marks, onPaint) {
+// triangle indices of every connected body, in the worker's order (stl_parts: by the smallest x of the file) = stage 1, 2, ...
+function bodiesOf(t) {
+  const ids = new Map(), par = [], tv = [];
+  const id = j => { const k = `${t[j].toFixed(3)},${t[j + 1].toFixed(3)},${t[j + 2].toFixed(3)}`; let v = ids.get(k); if (v === undefined) { v = par.length; ids.set(k, v); par.push(v); } return v; };
+  const find = a => { while (par[a] !== a) { par[a] = par[par[a]]; a = par[a]; } return a; };
+  for (let i = 0; i < t.length; i += 9) { const a = id(i), b = id(i + 3), c = id(i + 6); tv.push(a); par[find(b)] = find(a); par[find(c)] = find(a); }
+  const groups = new Map();
+  tv.forEach((v, i) => { const r = find(v); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(i); });
+  const minX = g => g.reduce((m, i) => Math.min(m, t[i * 9], t[i * 9 + 3], t[i * 9 + 6]), Infinity);
+  return [...groups.values()].map(g => [minX(g), g]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+}
+
+async function mountViewer(box, pos, s, color, marks, onPaint, parts) {
   let THREE, OrbitControls;
   try { ({ THREE, OrbitControls } = await three()); } catch { box.querySelector(".hint").textContent = "לא הצלחתי לטעון את ההדמיה — בדקי אינטרנט"; return; }
   if (!box.isConnected) return;
@@ -1283,7 +1297,17 @@ async function mountViewer(box, pos, s, color, marks, onPaint) {
   cam.position.set(R * 1.2, -R * 1.7, sz / 2 + R * 1.1);
   const ctl = new OrbitControls(cam, renderer.domElement);
   ctl.target.set(0, 0, sz / 2); ctl.update();
-  const render = () => renderer.render(scene, cam);
+  // a floating number on every part (printed part by part): which stage / spool is which
+  const tags = (parts || []).map((g, i) => {
+    const v = new THREE.Vector3(...[0, 1, 2].map(k => g.reduce((a, t) => a + cen[t * 3 + k], 0) / g.length));
+    const el = h(`<div class="tag">${i + 1}</div>`, box);
+    return { v, el };
+  });
+  const placeTags = () => {
+    const w = box.clientWidth, hh = box.clientHeight;
+    for (const { v, el } of tags) { const q = v.clone().project(cam); el.style.left = `${(q.x + 1) / 2 * w}px`; el.style.top = `${(1 - q.y) / 2 * hh}px`; el.style.display = q.z < 1 ? "" : "none"; }
+  };
+  const render = () => { renderer.render(scene, cam); placeTags(); };
   ctl.addEventListener("change", render);              // draw only when something moves (battery)
   // marking mode: one finger paints (rotation off), the painted area goes to onPaint when the finger lifts
   let marking = false, stroke = null, busy = false;
