@@ -927,6 +927,20 @@ function settingsBlock(p) {
       c.appendChild(choices([["0", "🧩 הכול במשטח אחד"], ["1", "🪜 חלק-חלק בשלבים"]], p.split_parts ? "1" : "0",
         v => act(async () => { await setP(p.id, { split_parts: v === "1" }); go(project, p.id); })));
     else add("חלקים", p.split_parts ? `🪜 ${p.plan.parts.length} הדפסות, חלק-חלק` : `🧩 ${p.plan.parts.length} חלקים במשטח אחד`);
+    if (p.split_parts) {   // part by part: each part can take its own spool / material
+      const loaded = spools.filter(x => x.printer_id === s.printer), mine = p.owner === me.user_id && (p.status === "draft" || p.status === "returned");
+      const cur = p.plan.parts.map((_, i) => p.part_slots?.[i] || s.slot);
+      p.plan.parts.forEach((part, i) => {
+        const x = spoolOf(s.printer, cur[i]);
+        if (!mine) return add(`חלק ${i + 1}`, `${x ? `<span class="dot" style="background:${esc(x.color_hex)}"></span>` : ""}${esc(part.name)} · T${cur[i]} ${esc(spoolName(x))}`);
+        h(`<div class="sub">🧩 חלק ${i + 1}: ${esc(part.name)}</div>`, c);
+        c.appendChild(choices(loaded.map(y => [String(y.slot), `T${y.slot} ${spoolName(y)}`]), String(cur[i]), v => act(async () => {
+          const next = [...cur]; next[i] = Number(v);
+          await setP(p.id, { part_slots: next }); go(project, p.id);
+        })));
+      });
+      h(`<div class="sub">החלקים לפי הסדר במודל, משמאל לימין.</div>`, c);
+    }
   }
   if (s.why?.length) list(s.why, c);
   listCard("⚠️ סיכונים ונקודות לתשומת לב", "red", s.risks);
