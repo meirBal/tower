@@ -1072,6 +1072,16 @@ function gcodeCard(p) {
     add(`חומר ${t}`, `${sp ? `<span class="dot" style="background:${esc(sp.color_hex)}"></span>` : ""}${Math.round(g)} גרם <span class="${ok ? "ok" : "bad"}">(${sp ? `נשארו ${Math.round(sp.grams_left)}` : "אין גליל"})</span>`);
   }
   if (m.slicer?.name) add("נחתך ב", esc(`${m.slicer.name} ${m.slicer.version || ""}`));
+  if (m.sent_to_printer) add("במדפסת", `<span class="ok">✅ הקובץ מחכה במדפסת — מתחילים מהמסך שלה</span>`);
+  else if (m.printer_error) {   // not uploaded (slicing warnings, printer off): her "send anyway" after reading them
+    add("במדפסת", `<span class="bad">${esc(m.printer_error)}</span>`);
+    if (m.warnings?.length) list(m.warnings, c);
+    if (printers.find(x => x.id === s.printer)?.host)
+      pill("📤 לשלוח למדפסת בכל זאת", "gold", () => act(async () => {
+        await rpc("slicer_send_to_printer", { p_project: p.id });
+        toast("נשלח למחשב בבית — עוד רגע הקובץ במדפסת (בלי להתחיל הדפסה)");
+      }), c);
+  }
   if (m.parts?.length > 1) {   // printed in stages: a file per part, one after the other
     m.parts.forEach((x, i) => pill(`📥 שלב ${i + 1} מתוך ${m.parts.length} · ${Math.round(x.grams)} גרם${x.time_min != null ? " · " + hhmm(x.time_min) : ""}`, "green", () => act(async () => {
       await saveFile(x.gcode_path, x.gcode_name);
