@@ -495,7 +495,7 @@ function statsForDb(s) {
 // ---------- one project: steps, 3D view, questions, recommendation, approval ----------
 async function project(id) {
   const [[p], [queued], jobs] = await Promise.all([db.get(`slicer_projects?id=eq.${id}&select=*`), db.get(`slicer_ai_queue?project_id=eq.${id}&select=*`),
-    db.get(`slicer_jobs?project_id=eq.${id}&select=*&order=created_at.desc&limit=1`)]);
+    db.get(`slicer_jobs?project_id=eq.${id}&kind=not.in.(ai,train)&select=*&order=created_at.desc&limit=1`)]);
   if (!p) throw new Error("הפרויקט לא נמצא");
   const wait = queued?.action === "critique" ? null : queued;   // the automatic model check is optional: it never holds her up
   const job = jobs[0] || null, pc = job && job.status === "queued" ? await pcOnline() : null;
@@ -657,7 +657,7 @@ function watchJobs(p, job) {
   screenTimer = setInterval(async () => {
     if (my !== screen) return clearInterval(screenTimer);
     try {
-      const [[q], [j]] = await Promise.all([db.get(`slicer_projects?id=eq.${p.id}&select=model_status,gcode_path`), db.get(`slicer_jobs?project_id=eq.${p.id}&select=id,kind,status&order=created_at.desc&limit=1`)]);
+      const [[q], [j]] = await Promise.all([db.get(`slicer_projects?id=eq.${p.id}&select=model_status,gcode_path`), db.get(`slicer_jobs?project_id=eq.${p.id}&kind=not.in.(ai,train)&select=id,kind,status&order=created_at.desc&limit=1`)]);
       if (my !== screen || sig(q, j) === was) return;
       clearInterval(screenTimer);
       const open = () => go(project, p.id);
