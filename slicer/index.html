@@ -277,6 +277,9 @@ async function loadBase() {
 }
 const printerOf = id => printers.find(p => p.id === id);
 const spoolOf = (printer, slot) => spools.find(s => s.printer_id === printer && s.slot === slot);
+// the U1 head of every colour of a multi-colour model: her choice, else a spool whose colour name matches, else 1, 2, ...
+const colorSlots = p => p.color_parts.map((x, i) => p.color_slots?.[i]
+  || spools.find(y => y.printer_id === "u1" && y.color_name && (y.color_name.includes(x.name) || x.name.includes(y.color_name)))?.slot || i + 1);
 const spoolName = s => s ? `${s.color_name || s.color_hex} · ${s.material}${s.brand ? " · " + s.brand : ""}` : "לא מוגדר";
 
 // ---------- start ----------
@@ -499,7 +502,13 @@ async function project(id) {
   let tris = null;
   if (p.file_path) {
     tris = models.get(modelKey(p));
-    if (!tris) { tris = await parseModel(await (await download(p.file_path)).arrayBuffer(), p.file_path); models.set(modelKey(p), tris); }
+    if (!tris) {   // a multi-colour model is shown whole, each colour part painted in its spool's colour
+      const files = p.color_parts?.length > 1 ? p.color_parts.map(x => x.stl_path) : [p.file_path];
+      const got = await Promise.all(files.map(async f => parseModel(await (await download(f)).arrayBuffer(), f)));
+      tris = new Float32Array(got.reduce((n, a) => n + a.length, 0)); tris.owner = new Uint8Array(tris.length / 9);
+      let o = 0; got.forEach((a, i) => { tris.set(a, o); tris.owner.fill(i, o / 9, (o + a.length) / 9); o += a.length; });
+      models.set(modelKey(p), tris);
+    }
     // a new model from the PC comes with stats NULL: best orientation + stats here; marks of the previous model don't fit the new mesh
     if (!p.stats) {
       const best = G.bestOrientation(tris);
@@ -551,7 +560,9 @@ function drawProject(p, tris, wait, job, pc) {
     let marking = false;
     const form = document.createElement("div");
     const parts = p.split_parts && p.plan?.parts?.length > 1 ? bodiesOf(tris) : null;   // numbered like the stage files
-    mountViewer(box, pos, s, sp ? sp.color_hex : "#e8c26a", p.marks, ({ path, r }) => {   // she painted an area (marking mode)
+    const hex = p.color_parts?.length > 1 ? colorSlots(p).map(n => spoolOf("u1", n)?.color_hex || "#e8c26a") : [sp ? sp.color_hex : "#e8c26a"];
+    pos.owner = tris.owner;
+    mountViewer(box, pos, s, hex, p.marks, ({ path, r }) => {   // she painted an area (marking mode)
       form.innerHTML = "";
       const note = field("מה לשנות באזור שצבעת? (למשל: לעבות, לקצר, לעגל)", "text", "", form);
       const at = [0, 1, 2].map(k => Math.round(path.reduce((a, t) => a + (tris[t * 9 + k] + tris[t * 9 + 3 + k] + tris[t * 9 + 6 + k]) / 3, 0) / path.length));   // mm, in the model's own frame (for the AI)
@@ -595,15 +606,15 @@ function drawProject(p, tris, wait, job, pc) {
   actionsBlock(p, editable && !busy, s, job);
 }
 
-// the model to keep: STL for any slicer, a part per colour, and the OpenSCAD source (sizes and colours are named numbers at its top)
+// the model to keep: STL for any slicer, a colour model as one 3MF, and the OpenSCAD source (sizes and colours are named numbers at its top)
 function modelFiles(p) {
   const base = (p.title || "model").replace(/[^\w\u0590-\u05ff-]+/g, "_");
   const { c } = rowsCard("💾 קבצי המודל", "cyan");
   if (p.color_parts?.length > 1) {
-    h(`<div class="sub">🎨 ${p.color_parts.length} צבעים: ${esc(p.color_parts.map((x, i) => `${i + 1}. ${x.name}`).join(" · "))}</div>`, c);
-    p.color_parts.forEach((x, i) => pill(`📥 STL צבע ${i + 1} · ${x.name}`, "cyan", () => act(() => saveFile(x.stl_path, `${base}_${i + 1}.stl`)), c));
+    h(`<div class="sub">🎨 מודל אחד ב-${p.color_parts.length} צבעים: ${esc(p.color_parts.map(x => x.name).join(" · "))}</div>`, c);
+    if (p.color_3mf) pill("📥 3MF צבעוני — נפתח ב-Orca כמודל אחד צבוע", "cyan", () => act(() => saveFile(p.color_3mf, `${base}.3mf`)), c);
   }
-  pill("📥 STL — כל המודל", "cyan", () => act(() => saveFile(p.file_path, `${base}.stl`)), c);
+  pill(p.color_parts?.length > 1 ? "📥 STL — צורה בלבד, בלי צבעים" : "📥 STL — כל המודל", "cyan", () => act(() => saveFile(p.file_path, `${base}.stl`)), c);
   if (p.scad) pill("📝 קוד OpenSCAD — לשינוי מידות וצבעים", "cyan", () => {
     const a = h(`<a download="${esc(base)}.scad"></a>`);
     a.href = URL.createObjectURL(new Blob([p.scad], { type: "application/octet-stream" }));
@@ -944,8 +955,7 @@ function settingsBlock(p) {
   const multi = s.printer === "u1" && p.color_parts?.length > 1;
   if (multi) {   // a model in several colours: one head (spool) per colour, all on one plate
     const loaded = spools.filter(y => y.printer_id === "u1"), mine = p.owner === me.user_id && (p.status === "draft" || p.status === "returned");
-    const guess = (x, i) => p.color_slots?.[i] || loaded.find(y => y.color_name && (y.color_name.includes(x.name) || x.name.includes(y.color_name)))?.slot || i + 1;
-    const cur = p.color_parts.map(guess);
+    const cur = colorSlots(p);
     p.color_parts.forEach((x, i) => {
       const y = spoolOf("u1", cur[i]);
       if (!mine) return add(`🎨 ${esc(x.name)}`, `${y ? `<span class="dot" style="background:${esc(y.color_hex)}"></span>` : ""}T${cur[i]} ${esc(spoolName(y))}`);
@@ -1310,8 +1320,8 @@ async function mountViewer(box, pos, s, color, marks, onPaint, parts) {
   for (let i = 0; i < pos.length; i += 3) { c[i] = pos[i] - mn[0] - sx / 2; c[i + 1] = pos[i + 1] - mn[1] - sy / 2; c[i + 2] = pos[i + 2] - mn[2]; }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(c, 3)); geo.computeVertexNormals();
-  const base = new THREE.Color(color), red = new THREE.Color("#ff4d5a"), col = new Float32Array(pos.length);
-  for (let t = 0; t < s.mask.length; t++) { const k = s.mask[t] ? red : base; for (let v = 0; v < 3; v++) { col[t * 9 + v * 3] = k.r; col[t * 9 + v * 3 + 1] = k.g; col[t * 9 + v * 3 + 2] = k.b; } }
+  const base = [].concat(color).map(x => new THREE.Color(x)), red = new THREE.Color("#ff4d5a"), col = new Float32Array(pos.length);
+  for (let t = 0; t < s.mask.length; t++) { const k = s.mask[t] ? red : base[pos.owner?.[t] ?? 0] || base[0]; for (let v = 0; v < 3; v++) { col[t * 9 + v * 3] = k.r; col[t * 9 + v * 3 + 1] = k.g; col[t * 9 + v * 3 + 2] = k.b; } }
   geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
   const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.05, side: THREE.DoubleSide }));
   scene.add(mesh);
