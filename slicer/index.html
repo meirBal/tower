@@ -584,6 +584,7 @@ function drawProject(p, tris, wait, job, pc) {
       if (canTune) { const x = link("הסרה", () => act(async () => { await setP(p.id, { marks: p.marks.filter((_, j) => j !== i) }); go(project, p.id); }), el); x.style.padding = "4px"; }
     });
     statsCard(s);
+    modelFiles(p);
     if (idea) listCard("🔍 מה ה-AI מצא בבדיקת המודל", "gold", p.critique?.issues);
     if (idea && p.plan_ok && editable && !busy) remodelBlock(p);
   }
@@ -592,6 +593,22 @@ function drawProject(p, tris, wait, job, pc) {
   if (p.settings) settingsBlock(p);
   if (admin && p.status === "pending_review" && tris) reviewBlock(p, s);
   actionsBlock(p, editable && !busy, s, job);
+}
+
+// the model to keep: STL for any slicer, a part per colour, and the OpenSCAD source (sizes and colours are named numbers at its top)
+function modelFiles(p) {
+  const base = (p.title || "model").replace(/[^\w\u0590-\u05ff-]+/g, "_");
+  const { c } = rowsCard("💾 קבצי המודל", "cyan");
+  if (p.color_parts?.length > 1) {
+    h(`<div class="sub">🎨 ${p.color_parts.length} צבעים: ${esc(p.color_parts.map((x, i) => `${i + 1}. ${x.name}`).join(" · "))}</div>`, c);
+    p.color_parts.forEach((x, i) => pill(`📥 STL צבע ${i + 1} · ${x.name}`, "cyan", () => act(() => saveFile(x.stl_path, `${base}_${i + 1}.stl`)), c));
+  }
+  pill("📥 STL — כל המודל", "cyan", () => act(() => saveFile(p.file_path, `${base}.stl`)), c);
+  if (p.scad) pill("📝 קוד OpenSCAD — לשינוי מידות וצבעים", "cyan", () => {
+    const a = h(`<a download="${esc(base)}.scad"></a>`);
+    a.href = URL.createObjectURL(new Blob([p.scad], { type: "application/octet-stream" }));
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }, c);
 }
 
 function nowCard(p, admin, mine, job, pc) {
@@ -924,7 +941,22 @@ function settingsBlock(p) {
   if (s.printer === "u1" && p.owner === me.user_id && (p.status === "draft" || p.status === "returned"))   // her choice: may the U1 finish in another colour when this spool runs out?
     c.appendChild(choices([["0", "🎨 הצבע חשוב"], ["1", "🔄 לא משנה לי הצבע"]], p.any_color ? "1" : "0",
       v => act(async () => { await setP(p.id, { any_color: v === "1" }); go(project, p.id); })));
-  if (p.plan?.parts?.length > 1) {   // several parts: all on one plate as it fits, or one part at a time
+  const multi = s.printer === "u1" && p.color_parts?.length > 1;
+  if (multi) {   // a model in several colours: one head (spool) per colour, all on one plate
+    const loaded = spools.filter(y => y.printer_id === "u1"), mine = p.owner === me.user_id && (p.status === "draft" || p.status === "returned");
+    const guess = (x, i) => p.color_slots?.[i] || loaded.find(y => y.color_name && (y.color_name.includes(x.name) || x.name.includes(y.color_name)))?.slot || i + 1;
+    const cur = p.color_parts.map(guess);
+    p.color_parts.forEach((x, i) => {
+      const y = spoolOf("u1", cur[i]);
+      if (!mine) return add(`🎨 ${esc(x.name)}`, `${y ? `<span class="dot" style="background:${esc(y.color_hex)}"></span>` : ""}T${cur[i]} ${esc(spoolName(y))}`);
+      h(`<div class="sub">🎨 צבע ${i + 1}: ${esc(x.name)}</div>`, c);
+      c.appendChild(choices(loaded.map(z => [String(z.slot), `T${z.slot} ${spoolName(z)}`]), String(cur[i]), v => act(async () => {
+        const next = [...cur]; next[i] = Number(v);
+        await setP(p.id, { color_slots: next }); go(project, p.id);
+      })));
+    });
+  }
+  if (!multi && p.plan?.parts?.length > 1) {   // several parts: all on one plate as it fits, or one part at a time
     if (p.owner === me.user_id && (p.status === "draft" || p.status === "returned"))
       c.appendChild(choices([["0", "🧩 הכול במשטח אחד"], ["1", "🪜 חלק-חלק בשלבים"]], p.split_parts ? "1" : "0",
         v => act(async () => { await setP(p.id, { split_parts: v === "1" }); go(project, p.id); })));
