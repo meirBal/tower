@@ -503,7 +503,7 @@
     if (overShown) return; overShown = true;
     modal(`<div class="logo">☠️</div><h1>השבט נכחד</h1><p>הגעתם לרמה ${S.level} (${E.LEVELS[S.level].n}). נולדו ${S.stats.born}, מתו ${S.stats.died}.</p>
       <p class="muted">רעב, חושך ויצורים מהאפלה. נסו שוב — הפעם שמרו על האש ועל המזון.</p>
-      <button class="btn wide" id="mNew">🔥 מדורה חדשה</button><a class="btn alt wide" href="../conquest/">⚔️ לכיבוש הממלכות</a>`, c => { c.querySelector('#mNew').onclick = restart; });
+      <button class="btn wide" id="mNew">🔥 מדורה חדשה</button><a class="btn alt wide" href="../">🎮 כל המשחקים</a>`, c => { c.querySelector('#mNew').onclick = restart; });
   }
   function restart() { S = E.newGame(Date.now()); overShown = false; save(); closeModal(); closeSheet(); refreshHud(); intro(); }
   function intro() {
@@ -517,8 +517,7 @@
       <button class="btn wide" id="mGo">יאללה</button>`, c => { c.querySelector('#mGo').onclick = closeModal; });
   }
   $('menuBtn').onclick = () => modal(`<h1>☰ תפריט</h1>
-    <a class="btn alt wide" href="../conquest/">⚔️ כיבוש הממלכות</a>
-    <a class="btn alt wide" href="../semi/">⚡ מסע האלקטרון</a>
+    <a class="btn alt wide" href="../">🎮 כל המשחקים</a>
     <button class="btn alt wide" id="mHow">❓ איך משחקים</button>
     <button class="btn alt wide" id="mReset">🗑️ התחל מחדש</button>
     <button class="btn wide" id="mClose">חזרה למשחק</button>`, c => {

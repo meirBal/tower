@@ -101,6 +101,7 @@
         <button class="btn sec" data-act="settings">⚙️ הגדרות</button>
       </div>
       <button id="installBtn" class="btn sec mt hidden" data-act="install">📲 הורד לטלפון</button>
+      <a class="btn sec mt" href="../" style="text-align:center;text-decoration:none;color:inherit">🎮 כל המשחקים</a>
       <p class="center muted mt" style="font-size:13px">התקדמות נשמרת על המכשיר הזה</p>
     `, { map, exam, book, settings, install: doInstall });
     refreshInstall();
