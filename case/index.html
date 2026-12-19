@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>תיקי חקירה</title>
+<meta name="description" content="משחק חידות בלשי: שחזר את זירת הרצח, גלה מי משקר והכנס את הרוצח לתא המעצר">
+<meta name="theme-color" content="#151a2b">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- מסך בית: רשימת התיקים -->
+<section id="home" class="screen">
+  <header class="homehead">
+    <h1>🕵️ תיקי חקירה</h1>
+    <p class="sub">שחזר את זירת הרצח · גלה מי משקר · הכנס את הרוצח לתא המעצר</p>
+    <div class="homestats" id="homeStats"></div>
+    <div class="row">
+      <button class="btn alt" id="btnHow">❓ איך משחקים</button>
+      <a class="btn alt" href="../">🏰 חזרה למגדל</a>
+    </div>
+  </header>
+  <div id="chapters"></div>
+</section>
+
+<!-- מסך תיק -->
+<section id="play" class="screen hidden">
+  <header class="bar">
+    <button class="ic" id="btnBack" aria-label="חזרה">→</button>
+    <div class="ttl"><b id="caseNo"></b><span id="caseTitle"></span></div>
+    <span class="chip" id="timer">00:00</span>
+    <span class="chip" id="strikes" title="הזדמנויות מול השופט"></span>
+    <button class="ic" id="btnRules" aria-label="חוקים">❓</button>
+  </header>
+  <div class="stage">
+    <div class="mapcol">
+      <div class="tools">
+        <div class="seg" id="modeSeg"><button data-mode="place" class="on">✋ הצבה</button><button data-mode="x">✖ סימון</button></div>
+        <button class="tbtn" id="btnUndo">↩<span> ביטול</span></button>
+        <button class="tbtn" id="btnClear">🧹<span> נקה</span></button>
+        <div class="jail" id="jail" title="גרור לכאן את החשוד"><span class="bars"></span><span class="jl">🔒 תא מעצר</span></div>
+      </div>
+      <div class="mapwrap"><div id="map"></div><div class="compass">↑ צפון</div></div>
+      <p class="hint" id="hint">גרור חשוד למשבצת · לחיצה ארוכה = ✖</p>
+      <div id="coach" class="coach hidden"><p id="coachTxt"></p><div class="row"><button class="btn small" id="coachNext">הבא ←</button><button class="btn alt small" id="coachSkip">דלג על המדריך</button></div></div>
+    </div>
+    <div class="panel">
+      <nav class="tabs" id="tabs"><button data-tab="sus" class="on">👥 חשודים</button><button data-tab="ev">📒 ראיות <small id="evCount"></small></button><button data-tab="file">📖 התיק</button></nav>
+      <div class="tabbody" id="tabSus"></div>
+      <div class="tabbody hidden" id="tabEv"></div>
+      <div class="tabbody hidden" id="tabFile"></div>
+    </div>
+  </div>
+</section>
+
+<div id="modal" class="modal hidden"><div class="mcard" id="mcard"></div></div>
+<div id="toast" class="toast hidden"></div>
+<div id="ghost" class="ghost hidden"></div>
+
+<script src="js/cases.js"></script>
+<script src="js/game.js"></script>
+<script>
+  if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+</script>
+</body>
+</html>
